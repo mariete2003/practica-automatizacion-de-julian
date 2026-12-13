@@ -1,0 +1,7 @@
+﻿servicio,checks,caidas,disponibilidad_pct,latencia_media_ms,latencia_p95_ms,estado_actual
+api-posts,3,0,100.0,139,149,OK
+api-chuck,3,0,100.0,302,312,OK
+api-lenta,3,0,100.0,2387,2397,DEGRADADO
+api-503,3,3,0.0,396,406,CAÍDO
+api-404,3,3,0.0,154,164,CAÍDO
+dominio-roto,3,3,0.0,,,CAÍDO

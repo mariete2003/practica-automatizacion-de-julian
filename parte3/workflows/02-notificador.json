@@ -1,0 +1,485 @@
+{
+  "name": "02-notificador",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "tipo"
+            },
+            {
+              "name": "clave"
+            },
+            {
+              "name": "estado"
+            },
+            {
+              "name": "detalle"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "id": "66eaae4a-ca50-4405-bd50-e0300b47c7f8",
+      "name": "Entrada del notificador"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Memoria del workflow: último estado conocido de cada servicio.\n// OJO: solo se guarda en ejecuciones automáticas, no en las manuales.\nconst memoria = $getWorkflowStaticData('global');\nif (!memoria.estados) memoria.estados = {};\n\nconst fecha = $now.setZone('Europe/Madrid').toISO();\n\nreturn $input.all().map(i => {\n  const { tipo, clave, estado, detalle } = i.json;\n  const anterior = memoria.estados[clave];\n  let notificar = false;\n  let motivo = '';\n\n  if (tipo === 'incidencia') {\n    // Regla 1: las incidencias se notifican siempre\n    notificar = true;\n    motivo = 'nueva incidencia';\n  } else if (anterior === undefined) {\n    // Regla 3: primera vez que se ve: solo si no está OK\n    memoria.estados[clave] = estado;\n    notificar = estado !== 'OK';\n    motivo = notificar ? 'primera vez y no está OK' : 'primera vez y está OK';\n  } else if (anterior !== estado) {\n    // Regla 2: ha cambiado de estado\n    memoria.estados[clave] = estado;\n    notificar = true;\n    motivo = `cambio de ${anterior} a ${estado}`;\n  } else {\n    motivo = 'sin cambios';\n  }\n\n  // Qué tipo de aviso es\n  let aviso = '';\n  if (notificar) {\n    if (tipo === 'incidencia' || estado === 'CAÍDO') aviso = 'CRÍTICO';\n    else if (estado === 'DEGRADADO') aviso = 'AVISO';\n    else aviso = 'RECUPERADO';\n  }\n\n  return { json: { tipo, clave, estado, detalle, anterior: anterior ?? '-', notificar, motivo, aviso, fecha } };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "9e6c0072-79ee-453b-8094-6d07bf3ca33b",
+      "name": "Detectar cambio"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "f0fa42b1-732f-405c-9f3d-aa77a16274d0",
+              "leftValue": "={{ $json.notificar }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        0
+      ],
+      "id": "0cfd037f-1685-4c12-8fa4-6f721e49a7b2",
+      "name": "¿Hay que avisar?"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.aviso }}",
+                    "rightValue": "CRÍTICO",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "d9e47130-6e4d-4b65-bb24-6a9ea5a5a42e"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "CRÍTICO"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.aviso }}",
+                    "rightValue": "AVISO",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "918ec2cb-5673-4b81-adf9-6f7d43faf9bc"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "AVISO"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.aviso }}",
+                    "rightValue": "RECUPERADO",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "ffb4f149-c799-4319-83e5-c883c065b0f3"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "RECUPERADO"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        672,
+        -144
+      ],
+      "id": "b4695624-9214-4117-9dce-2ec77fb6e915",
+      "name": "Tipo de aviso"
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 3
+      },
+      "id": "8f8993b7-dad1-44cc-838d-2df32680dd14",
+      "name": "Unir avisos",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1184,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "34f671cf-846e-4c0c-84c8-a42e6a7fa7ff",
+              "name": "prefijo",
+              "value": "[CRÍTICO]",
+              "type": "string"
+            },
+            {
+              "id": "64599393-8774-43df-9dba-5522a3b66cbe",
+              "name": "color",
+              "value": "#b00020",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "21a160d3-c3f7-4bb9-ba35-f0b01c397d35",
+      "name": "Marca CRÍTICO",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        928,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "fcae33a5-a0fc-4663-9852-1cde171dc7e7",
+              "name": "prefijo",
+              "value": "[AVISO]",
+              "type": "string"
+            },
+            {
+              "id": "690833ec-e80e-4c66-8182-0931d300aab8",
+              "name": "color",
+              "value": "#c35a00",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "790d85d6-582f-43a0-afa0-f9cd3b0c9db9",
+      "name": "Marca AVISO",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        928,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "994d8c52-d748-4532-bd9a-2b5b4a1f3af1",
+              "name": "prefijo",
+              "value": "[RECUPERADO]",
+              "type": "string"
+            },
+            {
+              "id": "511b2ac1-7293-47ba-828f-af530eae7896",
+              "name": "color",
+              "value": "#1e8e3e",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "2e5c3d66-25e9-4c79-b35a-86d84fe483a8",
+      "name": "Marca RECUPERADO",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        928,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const esc = v => String(v ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nreturn $input.all().map(({json:a},i) => {\n  const categoria = a.tipo==='incidencia' ? 'Incidencia' : 'Servicio';\n  const titulo = a.prefijo+' '+categoria+' '+a.clave;\n  const asunto = (titulo+': '+a.estado).replace(/[\\r\\n]+/g,' ');\n  const filas = [[categoria,a.clave],['Estado anterior',a.anterior],['Estado nuevo',a.estado],['Detalle',a.detalle],['Fecha (Madrid)',a.fecha]];\n  const tabla = filas.map(([k,v])=>'<tr><th align=\"left\" style=\"background:#eff3f7\">'+k+'</th><td>'+esc(v)+'</td></tr>').join('');\n  const html = '<div style=\"font:15px Arial,sans-serif;color:#142c40\"><h2 style=\"color:'+a.color+'\">'+esc(titulo)+'</h2><table cellpadding=\"8\" border=\"1\" style=\"border-collapse:collapse;border-color:#dae1e7\">'+tabla+'</table></div>';\n  return {json:{...a,asunto,html},pairedItem:{item:i}};\n});\n"
+      },
+      "id": "c9ce0ffd-8a72-4e22-97f0-d27daa3616d0",
+      "name": "Construir mensaje",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1408,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "jaimemas706@gmail.com",
+        "toEmail": "jaimemas706@gmail.com",
+        "subject": "={{ $json.asunto }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "e40783f3-d43d-4468-8c97-f1048e8f44bc",
+      "name": "Enviar aviso",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1632,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 2
+      },
+      "id": "ef10bb83-6858-4355-b2fb-27f2ea3e168a",
+      "name": "Juntar caminos",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1872,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $('Detectar cambio').all().map(i => ({\n  json: { notificado: i.json.notificar, motivo: i.json.motivo },\n}));"
+      },
+      "id": "8474864d-c5ef-493f-aa05-d889e6e98bb8",
+      "name": "Respuesta al llamador",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2096,
+        176
+      ]
+    }
+  ],
+  "connections": {
+    "Entrada del notificador": {
+      "main": [
+        [
+          {
+            "node": "Detectar cambio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detectar cambio": {
+      "main": [
+        [
+          {
+            "node": "¿Hay que avisar?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Hay que avisar?": {
+      "main": [
+        [
+          {
+            "node": "Tipo de aviso",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Juntar caminos",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Tipo de aviso": {
+      "main": [
+        [
+          {
+            "node": "Marca CRÍTICO",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Marca AVISO",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Marca RECUPERADO",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Marca CRÍTICO": {
+      "main": [
+        [
+          {
+            "node": "Unir avisos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Marca AVISO": {
+      "main": [
+        [
+          {
+            "node": "Unir avisos",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Marca RECUPERADO": {
+      "main": [
+        [
+          {
+            "node": "Unir avisos",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Unir avisos": {
+      "main": [
+        [
+          {
+            "node": "Construir mensaje",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Construir mensaje": {
+      "main": [
+        [
+          {
+            "node": "Enviar aviso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar aviso": {
+      "main": [
+        [
+          {
+            "node": "Juntar caminos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Juntar caminos": {
+      "main": [
+        [
+          {
+            "node": "Respuesta al llamador",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Madrid",
+    "errorWorkflow": "GcLbUiZk1hJF0DlN"
+  },
+  "pinData": {},
+  "id": "QzETM0YQKe9jTTLU"
+}

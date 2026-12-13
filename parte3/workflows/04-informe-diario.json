@@ -1,0 +1,455 @@
+{
+  "name": "04-informe-diario",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "2bfa7824-ac54-4261-9e7b-81af715e598d",
+      "name": "Ejecución manual",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "f4d87bec-62f6-4dd4-b15e-c86995bf3741",
+      "name": "Diario a las 08 h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 2
+      },
+      "id": "b191ee2f-878d-4c41-b6bc-16bf1356bf54",
+      "name": "Unir lecturas",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        528,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1O6IIpFXXwQlaKnfTlMRzoO24NUxTS0J52jxWuJebY7E"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "checks"
+        },
+        "options": {}
+      },
+      "id": "23cafed2-0b10-40f7-8e53-4e0bc76091f5",
+      "name": "Leer checks",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        256,
+        -80
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1O6IIpFXXwQlaKnfTlMRzoO24NUxTS0J52jxWuJebY7E"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "incidencias"
+        },
+        "options": {}
+      },
+      "id": "cef91b6f-87cc-4b75-ad49-413501fc09e3",
+      "name": "Leer incidencias",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.6,
+      "position": [
+        256,
+        208
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const ahora = Date.now();\nconst hace24 = ahora - 24 * 3600 * 1000;\nconst reciente = t => { const ms = Date.parse(t); return Number.isFinite(ms) && ms >= hace24 && ms <= ahora; };\nconst checks = $('Leer checks').all().map(i => i.json).filter(r => r.servicio && reciente(r.timestamp));\nconst incidencias = $('Leer incidencias').all().map(i => i.json).filter(r => r.id && reciente(r.creada));\nreturn [{ json: { checks, incidencias } }];"
+      },
+      "id": "fb4299a6-a79c-400e-98e9-4f2e3ff7f2c4",
+      "name": "Filtrar últimas 24 h",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        736,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { checks, incidencias } = $input.first().json;\n\nconst porServicio = Object.create(null);\nfor (const c of checks) (porServicio[c.servicio] ||= []).push(c);\n\nconst servicios = Object.entries(porServicio).map(([servicio, filas]) => {\n  filas.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));\n  const n = filas.length;\n  const caidas = filas.filter(f => f.estado === 'CAÍDO').length;\n  const buenos = filas.filter(f => f.estado === 'OK' || f.estado === 'DEGRADADO').length;\n  // Latencias solo de los checks con respuesta HTTP\n  const lat = filas\n    .filter(f => Number(f.http_status) >= 100 && Number(f.http_status) <= 599 && String(f.latencia_ms ?? '').trim() !== '')\n    .map(f => Number(f.latencia_ms))\n    .filter(x => Number.isFinite(x) && x >= 0)\n    .sort((a, b) => a - b);\n  const media = lat.length ? Math.round(lat.reduce((s, x) => s + x, 0) / lat.length) : null;\n  // p95 por rango más cercano: elemento ceil(0.95·n) de la lista ordenada (base 1)\n  const p95 = lat.length ? lat[Math.ceil(0.95 * lat.length) - 1] : null;\n  return {\n    tipo: 'servicio', servicio, checks: n, caidas,\n    disponibilidad_pct: Math.round((buenos / n) * 1000) / 10,\n    latencia_media_ms: media, latencia_p95_ms: p95,\n    estado_actual: filas[n - 1].estado,\n  };\n});\n\nconst porSeveridad = { critica: 0, alta: 0, media: 0, baja: 0 };\nfor (const i of incidencias) if (Object.hasOwn(porSeveridad, i.severidad)) porSeveridad[i.severidad]++;\nconst abiertas = incidencias.filter(i => i.estado === 'ABIERTA').length;\nconst vencidas = incidencias.filter(i => i.estado === 'ABIERTA' && Date.parse(i.vence) < Date.now()).length;\n\nconst gravedad = { OK: 0, DEGRADADO: 1, 'CAÍDO': 2 };\nconst estado_global = servicios.length\n  ? servicios.reduce((peor, s) => (gravedad[s.estado_actual] > gravedad[peor] ? s.estado_actual : peor), 'OK')\n  : 'SIN DATOS';\n\nreturn [\n  ...servicios.map(s => ({ json: s })),\n  { json: { tipo: 'resumen', total: incidencias.length, por_severidad: porSeveridad, abiertas, vencidas, estado_global, sin_datos: servicios.length === 0 } },\n];"
+      },
+      "id": "dfae3e77-8a9c-45ce-8425-fd723f4dfa02",
+      "name": "Calcular métricas",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        944,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const filas = $input.all().map(i=>i.json);\nconst servicios = filas.filter(f=>f.tipo==='servicio');\nconst r = filas.find(f=>f.tipo==='resumen');\nconst fecha = $now.setZone('Europe/Madrid').toFormat('yyyy-MM-dd');\nconst asunto = 'Informe de operaciones – '+fecha+' – '+r.estado_global;\nconst esc = v=>String(v??'—').replace(/[<>&\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst color = p=>p>=99?'#12743c':p>=95?'#b45309':'#b42318';\nconst tabla = servicios.map(s=>'<tr><th align=\"left\">'+esc(s.servicio)+'</th><td>'+s.checks+'</td><td>'+s.caidas+'</td><td style=\"font-weight:bold;color:'+color(s.disponibilidad_pct)+'\">'+s.disponibilidad_pct.toFixed(1).replace('.',',')+' %</td><td>'+esc(s.latencia_media_ms)+'</td><td>'+esc(s.latencia_p95_ms)+'</td><td>'+esc(s.estado_actual)+'</td></tr>').join('');\nconst cuerpo = r.sin_datos ? '<p><strong>Sin datos en las últimas 24 h</strong></p>' :\n  '<table cellpadding=\"8\" border=\"1\" style=\"border-collapse:collapse;border-color:#dbe4eb;text-align:right;font-size:14px\"><thead style=\"background:#edf4f8\"><tr><th>Servicio</th><th>Checks</th><th>Caídas</th><th>Disponibilidad</th><th>Media (ms)</th><th>P95 (ms)</th><th>Estado actual</th></tr></thead><tbody>'+tabla+'</tbody></table>';\nconst p=r.por_severidad;\nconst html='<div style=\"font:15px Arial,sans-serif;color:#142c40;line-height:1.55\"><h2>Informe de operaciones · '+fecha+'</h2><p>Últimas 24 h · Estado global <b>'+esc(r.estado_global)+'</b></p>'+cuerpo+\n  '<h3>Incidencias registradas en las últimas 24 h</h3><p>Total <b>'+r.total+'</b> · Abiertas <b>'+r.abiertas+'</b> · Abiertas con SLA vencido <b>'+r.vencidas+'</b></p><p>Críticas '+p.critica+' · Altas '+p.alta+' · Medias '+p.media+' · Bajas '+p.baja+'</p></div>';\nreturn [{json:{asunto,html,fecha,estado_global:r.estado_global,servicios:servicios.length}}];\n"
+      },
+      "id": "1a22bdf4-6082-4a48-b73a-c23e62fd0da4",
+      "name": "Preparar informe HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1408,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows=$input.all().filter(i=>i.json.tipo==='servicio');\nif (!rows.length) return [{json:{sin_datos:true}}];\nreturn rows.map(({json:{tipo,...s}})=>({json:{...s,servicio:/^[=+@\\-\\t\\r]/.test(s.servicio)?\"'\"+s.servicio:s.servicio,disponibilidad_pct:s.disponibilidad_pct.toFixed(1)}}));"
+      },
+      "id": "87dd21b0-3d6a-44b6-b7c6-a0070ef184df",
+      "name": "Preparar filas CSV",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1152,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "c65b91f5-a4e6-4c21-9cca-321c3a662949",
+              "leftValue": "={{ !$json.sin_datos }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "780ed461-3c67-4257-8999-de418285a715",
+      "name": "¿Hay servicios?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1360,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "csv",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "=informe_{{ $now.setZone(\"Europe/Madrid\").toFormat(\"yyyy-MM-dd\") }}.csv",
+          "headerRow": true
+        }
+      },
+      "id": "ecae032d-7f6e-4429-a3af-b562579e8a08",
+      "name": "Convertir a CSV",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1584,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const fecha=$now.setZone('Europe/Madrid').toFormat('yyyy-MM-dd');\nconst linea='servicio,checks,caidas,disponibilidad_pct,latencia_media_ms,latencia_p95_ms,estado_actual\\r\\n';\nreturn [{json:{},binary:{data:{data:Buffer.from(linea,'utf8').toString('base64'),fileName:'informe_'+fecha+'.csv',mimeType:'text/csv',fileExtension:'csv'}}}];"
+      },
+      "id": "aa4bc8bc-ee3d-487a-a812-9e09896e4061",
+      "name": "CSV solo con cabecera",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1584,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 2
+      },
+      "id": "20e720fc-be07-46fb-b058-33b15f0cb30c",
+      "name": "Unir archivos",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1808,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "id": "e485d044-a37b-4af1-92c2-aba1b0b415ca",
+      "name": "Adjuntar CSV al informe",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        2048,
+        -64
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "jaimemas706@gmail.com",
+        "toEmail": "jaimemas706@gmail.com",
+        "subject": "={{ $json.asunto }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}",
+        "options": {
+          "attachments": "data",
+          "appendAttribution": false
+        }
+      },
+      "id": "feaa2419-efbd-4813-9a0c-8781c0776779",
+      "name": "Enviar informe diario",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2288,
+        -64
+      ]
+    }
+  ],
+  "connections": {
+    "Ejecución manual": {
+      "main": [
+        [
+          {
+            "node": "Leer checks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Leer incidencias",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Diario a las 08 h": {
+      "main": [
+        [
+          {
+            "node": "Leer checks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Leer incidencias",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer checks": {
+      "main": [
+        [
+          {
+            "node": "Unir lecturas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer incidencias": {
+      "main": [
+        [
+          {
+            "node": "Unir lecturas",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Unir lecturas": {
+      "main": [
+        [
+          {
+            "node": "Filtrar últimas 24 h",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filtrar últimas 24 h": {
+      "main": [
+        [
+          {
+            "node": "Calcular métricas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calcular métricas": {
+      "main": [
+        [
+          {
+            "node": "Preparar informe HTML",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Preparar filas CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar filas CSV": {
+      "main": [
+        [
+          {
+            "node": "¿Hay servicios?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Hay servicios?": {
+      "main": [
+        [
+          {
+            "node": "Convertir a CSV",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "CSV solo con cabecera",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convertir a CSV": {
+      "main": [
+        [
+          {
+            "node": "Unir archivos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CSV solo con cabecera": {
+      "main": [
+        [
+          {
+            "node": "Unir archivos",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Preparar informe HTML": {
+      "main": [
+        [
+          {
+            "node": "Adjuntar CSV al informe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unir archivos": {
+      "main": [
+        [
+          {
+            "node": "Adjuntar CSV al informe",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Adjuntar CSV al informe": {
+      "main": [
+        [
+          {
+            "node": "Enviar informe diario",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Madrid",
+    "errorWorkflow": "GcLbUiZk1hJF0DlN"
+  },
+  "pinData": {},
+  "id": "wSnHeJFsn9vwbMbC"
+}
